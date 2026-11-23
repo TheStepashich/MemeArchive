@@ -7,7 +7,7 @@ import uuid
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from app import ai, db
 from app.config import settings
@@ -223,17 +223,33 @@ def set_favorite(image_id: str, favorite: bool) -> dict[str, Any]:
     return _build_record(image_id, description, metadata)
 
 
-def sitemap_entries() -> list[tuple[str, str | None, str | None]]:
-    raw = db.db_get_ids_metadatas()
-    entries: list[tuple[str, str | None, str | None]] = []
-    for image_id, metadata in zip(raw["ids"], raw["metadatas"]):
+class SitemapEntry(NamedTuple):
+    image_id: str
+    created_at: str | None
+    stored_name: str | None
+    description: str | None
+    original_filename: str | None
+
+
+def sitemap_entries() -> list[SitemapEntry]:
+    raw = db.db_get_all()
+    entries: list[SitemapEntry] = []
+    for image_id, description, metadata in zip(
+        raw["ids"], raw["documents"], raw["metadatas"]
+    ):
         metadata = metadata or {}
         if metadata.get("pending"):
             continue
         created_at = metadata.get("created_at")
         stored_name = metadata.get("stored_name") or None
         entries.append(
-            (image_id, str(created_at) if created_at else None, str(stored_name) if stored_name else None)
+            SitemapEntry(
+                image_id=image_id,
+                created_at=str(created_at) if created_at else None,
+                stored_name=str(stored_name) if stored_name else None,
+                description=str(description or "") or None,
+                original_filename=str(metadata.get("original_filename") or "") or None,
+            )
         )
     return entries
 
@@ -460,15 +476,22 @@ def get_similar_images(image_id: str, n_results: int = 5) -> dict[str, Any]:
     return {"image_id": image_id, "results": results}
 
 
-def list_tags(limit: int | None = None) -> list[str]:
+def tag_stats() -> list[tuple[str, int]]:
+    """All public tags with the number of memes in each, casefold-deduplicated."""
     data = db.db_get_all()
-    tags: dict[str, str] = {}
+    tags: dict[str, tuple[str, int]] = {}
     for metadata in data["metadatas"]:
         if (metadata or {}).get("pending", False):
             continue
         for tag in metadata_tags(metadata):
-            tags.setdefault(tag.casefold(), tag)
-    all_tags = sorted(tags.values(), key=str.casefold)
+            key = tag.casefold()
+            name, count = tags.get(key, (tag, 0))
+            tags[key] = (name, count + 1)
+    return sorted(tags.values(), key=lambda item: item[0].casefold())
+
+
+def list_tags(limit: int | None = None) -> list[str]:
+    all_tags = [name for name, _ in tag_stats()]
     if limit is None or limit >= len(all_tags):
         return all_tags
     return random.sample(all_tags, limit)

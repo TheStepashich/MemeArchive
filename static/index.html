@@ -8,7 +8,7 @@
     <link rel="icon" href="/static/plogo_nbg_64.png" type="image/png">
     <meta name="description" content="Семантический архив мемов: описания, теги и поиск по смыслу. Лента новых мемов и отдельная страница для каждого.">
     <meta name="keywords" content="мем, мемы, архив мемов, семантический поиск, теги">
-    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1">
+    <meta name="robots" content="<!--SSR_ROBOTS-->">
     <link rel="canonical" href="https://memearchive.potatom.net/">
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="Meme Archive">
@@ -26,12 +26,7 @@
       "@type": "WebSite",
       "name": "Meme Archive",
       "url": "https://memearchive.potatom.net/",
-      "inLanguage": "ru-RU",
-      "potentialAction": {
-        "@type": "SearchAction",
-        "target": "https://memearchive.potatom.net/?query={search_term_string}",
-        "query-input": "required name=search_term_string"
-      }
+      "inLanguage": "ru-RU"
     }
     </script>
     <link rel="stylesheet" href="/static/css/acid.css">
@@ -102,6 +97,14 @@
 </main>
 
 <div id="toasts" class="toast-container" aria-live="polite"></div>
+
+<footer class="site-footer">
+    <span>MEME_ARCHIVE — семантический архив мемов</span>
+    <span class="footer-links">
+        <a href="/tag">все теги</a>
+        <a href="https://potatom.net/">POTATOM</a>
+    </span>
+</footer>
 
 <script src="/static/js/theme.js"></script>
 <script src="/static/js/index.js"></script>

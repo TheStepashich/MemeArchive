@@ -1,5 +1,15 @@
 User-agent: *
 Allow: /
+# Служебные и JSON-эндпоинты — поисковикам там нечего индексировать.
 Disallow: /admin
+Disallow: /api/
+Disallow: /add
+Disallow: /search
+Disallow: /images
+Disallow: /stats
+Disallow: /health
+Disallow: /config
+Disallow: /captcha
+# ?query=... намеренно НЕ закрываем: такие страницы отдают noindex, follow.
 
 Sitemap: https://memearchive.potatom.net/sitemap.xml

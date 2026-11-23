@@ -62,12 +62,21 @@ const imageId = decodeURIComponent(
             el.meta.appendChild(dd);
         }
 
+        // Должно совпадать с app/seo.py::tag_slug (Unicode-версия \w).
+        function tagSlug(tag) {
+            const slug = String(tag)
+                .toLocaleLowerCase('ru-RU')
+                .replace(/[^\p{L}\p{N}_]+/gu, '-')
+                .replace(/^[-_]+|[-_]+$/g, '');
+            return slug || 'tag';
+        }
+
         function renderTags(tags) {
             el.tags.innerHTML = '';
             (tags || []).forEach((tag) => {
                 const link = document.createElement('a');
                 link.className = 'meme-tag';
-                link.href = '/?query=' + encodeURIComponent(tag);
+                link.href = '/tag/' + encodeURIComponent(tagSlug(tag));
                 link.textContent = '#' + tag;
                 el.tags.appendChild(link);
             });

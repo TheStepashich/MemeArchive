@@ -378,3 +378,99 @@
         box-shadow: 3px 3px 0px var(--shadow);
     }
 }
+
+/* ===== СТРАНИЦЫ ТЕГОВ ===== */
+.tag-main { max-width: 1000px; }
+.tag-hub h1,
+.tag-page h1 {
+    font-size: clamp(24px, 5vw, 40px);
+    font-weight: 900;
+    text-transform: uppercase;
+    line-height: 1.1;
+    margin-bottom: 14px;
+    word-break: break-word;
+}
+.tag-hub .lead,
+.tag-page .lead {
+    color: var(--text-soft);
+    max-width: 70ch;
+    margin-bottom: 28px;
+}
+
+.tag-cloud {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 12px;
+}
+.tag-cloud-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+    padding: 14px 16px;
+    border: 3px solid var(--border);
+    box-shadow: 4px 4px 0px var(--shadow);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 700;
+    text-decoration: none;
+    text-transform: uppercase;
+    word-break: break-word;
+    transition: all 0.1s;
+}
+.tag-cloud-item:hover {
+    background: var(--cyan);
+    color: #000;
+    transform: translate(-2px, -2px);
+    box-shadow: 6px 6px 0px var(--shadow);
+}
+.tag-cloud-item .count {
+    flex: none;
+    padding: 2px 8px;
+    border: 2px solid currentColor;
+    font-size: 11px;
+}
+
+.tag-page .memes-grid { gap: 20px; }
+.tag-siblings {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 28px;
+    padding: 14px 0;
+    border-top: 2px dashed var(--border);
+    border-bottom: 2px dashed var(--border);
+    font-size: 12px;
+    text-transform: uppercase;
+}
+.tag-siblings .meme-tags { margin-bottom: 0; }
+
+.pagination {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    margin-top: 40px;
+}
+.page-link {
+    padding: 10px 18px;
+    border: 2px solid var(--border);
+    box-shadow: 4px 4px 0px var(--shadow);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 700;
+    text-decoration: none;
+    text-transform: uppercase;
+}
+.page-link:hover { background: var(--cyan); color: #000; }
+.page-link.disabled { opacity: .4; box-shadow: none; }
+.page-current { font-size: 12px; font-weight: 700; text-transform: uppercase; opacity: .7; }
+
+@media (max-width: 560px) {
+    .tag-cloud { grid-template-columns: 1fr 1fr; gap: 8px; }
+    .tag-cloud-item { padding: 10px; font-size: 11px; }
+}

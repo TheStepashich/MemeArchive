@@ -10,8 +10,9 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import quote
+from xml.sax.saxutils import escape as xml_escape
 
 from fastapi import (
     Depends,
@@ -65,8 +66,9 @@ mimetypes.add_type("image/avif", ".avif")
 
 SITE_URL = "https://memearchive.potatom.net"
 SITEMAP_PAGE_SIZE = 100
+TAG_PAGE_SIZE = 24
 SITEMAP_CACHE_TTL = 300
-_sitemap_cache: tuple[float, str, list[str]] | None = None
+_sitemap_cache: tuple[float, str, list[str], str] | None = None
 _sitemap_lock = Lock()
 
 
@@ -600,18 +602,27 @@ def admin_delete_meme(image_id: str) -> dict[str, bool]:
 
 
 @app.get("/", response_class=HTMLResponse)
-def index() -> HTMLResponse:
+def index(request: Request) -> HTMLResponse:
     index_file = Path(STATIC_DIR) / "index.html"
     if not index_file.is_file():
         raise HTTPException(status_code=500, detail="index.html не найден.")
     template = index_file.read_text(encoding="utf-8")
     try:
-        records = service.list_images(limit=24, order="new")["results"]
+        records = service.list_images(limit=TAG_PAGE_SIZE, order="new")["results"]
     except Exception:
         logger.exception("Не удалось подготовить серверную ленту для главной")
         records = []
     html = template.replace("<!--SSR_FEED-->", seo.render_feed(records, SITE_URL), 1)
-    return HTMLResponse(html)
+
+    # ?query=... и прочие параметры — это фильтры живого UI, а не отдельные
+    # страницы. Google уже успел проиндексировать такие дубли, поэтому явно
+    # помечаем их noindex (но оставляем follow), а не закрываем в robots.txt.
+    headers: dict[str, str] = {}
+    robots = seo.ROBOTS_NOINDEX if request.query_params else seo.ROBOTS_INDEX
+    if request.query_params:
+        headers["X-Robots-Tag"] = seo.ROBOTS_NOINDEX
+    html = html.replace("<!--SSR_ROBOTS-->", robots, 1)
+    return HTMLResponse(html, headers=headers)
 
 
 @app.get("/admin", response_class=FileResponse, include_in_schema=False)
@@ -631,7 +642,7 @@ def robots_txt() -> FileResponse:
 
 
 def _render_sitemap_urlset(
-    entries: list[tuple[str, str | None, str | None]],
+    entries: list[service.SitemapEntry],
     *,
     include_home: bool,
 ) -> str:
@@ -650,24 +661,59 @@ def _render_sitemap_urlset(
                 "  </url>",
             ]
         )
-    for image_id, created_at, stored_name in entries:
-        page_url = f"{SITE_URL}/meme/{image_id}"
+    for entry in entries:
+        page_url = f"{SITE_URL}/meme/{quote(entry.image_id)}"
         lines.append("  <url>")
-        lines.append(f"    <loc>{page_url}</loc>")
-        if created_at:
-            lines.append(f"    <lastmod>{created_at.split('T')[0]}</lastmod>")
+        lines.append(f"    <loc>{xml_escape(page_url)}</loc>")
+        if entry.created_at:
+            lines.append(f"    <lastmod>{xml_escape(entry.created_at.split('T')[0])}</lastmod>")
         lines.append("    <changefreq>monthly</changefreq>")
-        if stored_name:
-            image_loc = f"{SITE_URL}/image/{quote(stored_name)}"
+        if entry.stored_name:
+            image_loc = f"{SITE_URL}/image/{quote(entry.stored_name)}"
+            record = {
+                "description": entry.description,
+                "original_filename": entry.original_filename,
+            }
             lines.append("    <image:image>")
-            lines.append(f"      <image:loc>{image_loc}</image:loc>")
+            lines.append(f"      <image:loc>{xml_escape(image_loc)}</image:loc>")
+            lines.append(f"      <image:title>{xml_escape(seo.meme_title(record))}</image:title>")
+            if entry.description:
+                lines.append(
+                    f"      <image:caption>{xml_escape(seo.meme_meta_description(record))}</image:caption>"
+                )
             lines.append("    </image:image>")
         lines.append("  </url>")
     lines.append("</urlset>")
     return "\n".join(lines) + "\n"
 
 
-def _build_sitemaps() -> tuple[str, list[str]]:
+def _render_tags_sitemap(tags: list[tuple[str, int]], lastmod: str) -> str:
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+        "  <url>",
+        f"    <loc>{SITE_URL}/tag</loc>",
+        f"    <lastmod>{lastmod}</lastmod>",
+        "    <changefreq>weekly</changefreq>",
+        "    <priority>0.8</priority>",
+        "  </url>",
+    ]
+    for tag, _ in tags:
+        lines.extend(
+            [
+                "  <url>",
+                f"    <loc>{SITE_URL}{xml_escape(seo.tag_url(tag))}</loc>",
+                f"    <lastmod>{lastmod}</lastmod>",
+                "    <changefreq>weekly</changefreq>",
+                "    <priority>0.6</priority>",
+                "  </url>",
+            ]
+        )
+    lines.append("</urlset>")
+    return "\n".join(lines) + "\n"
+
+
+def _build_sitemaps() -> tuple[str, list[str], str]:
     entries = service.sitemap_entries()
     chunks = [
         entries[start:start + SITEMAP_PAGE_SIZE]
@@ -679,41 +725,54 @@ def _build_sitemaps() -> tuple[str, list[str]]:
     ]
 
     lastmod = max(
-        (created_at.split("T")[0] for _, created_at, _ in entries if created_at),
+        (created_at.split("T")[0] for _, created_at, *_ in entries if created_at),
         default=datetime.now(UTC).strftime("%Y-%m-%d"),
     )
+    tags_sitemap = _render_tags_sitemap(service.tag_stats(), lastmod)
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
     ]
     for index in range(1, len(pages) + 1):
-        lines.append("  <sitemap>")
-        lines.append(f"    <loc>{SITE_URL}/sitemap-{index}.xml</loc>")
-        lines.append(f"    <lastmod>{lastmod}</lastmod>")
-        lines.append("  </sitemap>")
-    lines.append("</sitemapindex>")
-    return "\n".join(lines) + "\n", pages
+        lines.extend(
+            [
+                "  <sitemap>",
+                f"    <loc>{SITE_URL}/sitemap-{index}.xml</loc>",
+                f"    <lastmod>{lastmod}</lastmod>",
+                "  </sitemap>",
+            ]
+        )
+    lines.extend(
+        [
+            "  <sitemap>",
+            f"    <loc>{SITE_URL}/sitemap-tags.xml</loc>",
+            f"    <lastmod>{lastmod}</lastmod>",
+            "  </sitemap>",
+            "</sitemapindex>",
+        ]
+    )
+    return "\n".join(lines) + "\n", pages, tags_sitemap
 
 
-def _get_sitemaps() -> tuple[str, list[str]]:
+def _get_sitemaps() -> tuple[str, list[str], str]:
     global _sitemap_cache
     now = time.monotonic()
     cached = _sitemap_cache
     if cached is not None and now - cached[0] < SITEMAP_CACHE_TTL:
-        return cached[1], cached[2]
+        return cached[1], cached[2], cached[3]
 
     with _sitemap_lock:
         cached = _sitemap_cache
         if cached is not None and time.monotonic() - cached[0] < SITEMAP_CACHE_TTL:
-            return cached[1], cached[2]
-        index, pages = _build_sitemaps()
-        _sitemap_cache = (time.monotonic(), index, pages)
-        return index, pages
+            return cached[1], cached[2], cached[3]
+        index, pages, tags = _build_sitemaps()
+        _sitemap_cache = (time.monotonic(), index, pages, tags)
+        return index, pages, tags
 
 
 @app.get("/sitemap.xml")
 def sitemap_index() -> Response:
-    index, _ = _get_sitemaps()
+    index, _, _ = _get_sitemaps()
     return Response(
         index,
         media_type="application/xml",
@@ -721,9 +780,19 @@ def sitemap_index() -> Response:
     )
 
 
+@app.get("/sitemap-tags.xml")
+def sitemap_tags() -> Response:
+    _, _, tags = _get_sitemaps()
+    return Response(
+        tags,
+        media_type="application/xml",
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
 @app.get("/sitemap-{page}.xml")
 def sitemap_page(page: int) -> Response:
-    _, pages = _get_sitemaps()
+    _, pages, _ = _get_sitemaps()
     if page < 1 or page > len(pages):
         raise NotFoundError("Sitemap не найден.")
     return Response(
@@ -731,6 +800,79 @@ def sitemap_page(page: int) -> Response:
         media_type="application/xml",
         headers={"Cache-Control": "public, max-age=300"},
     )
+
+
+def _tag_not_found(message: str) -> HTMLResponse:
+    return HTMLResponse(
+        "<!DOCTYPE html><html lang=\"ru\"><head><meta charset=\"utf-8\">"
+        f"<title>{message} — Meme Archive</title>"
+        '<meta name="robots" content="noindex">'
+        '<link rel="stylesheet" href="/static/css/acid.css">'
+        "</head><body><main class=\"main\"><h1>" + message + "</h1>"
+        '<p><a class="btn" href="/tag">Все теги</a></p></main></body></html>',
+        status_code=404,
+    )
+
+
+def _render_tag_page(slug: str, page: int) -> HTMLResponse:
+    template_file = Path(STATIC_DIR) / "tag.html"
+    if not template_file.is_file():
+        raise HTTPException(status_code=500, detail="tag.html не найден.")
+    template = template_file.read_text(encoding="utf-8")
+
+    tag = seo.find_tag_by_slug(slug, service.list_tags())
+    if tag is None:
+        return _tag_not_found("Тег не найден")
+    if page < 1:
+        return _tag_not_found("Страница не найдена")
+
+    try:
+        listing = service.list_images(
+            limit=TAG_PAGE_SIZE,
+            offset=(page - 1) * TAG_PAGE_SIZE,
+            order="new",
+            tags=[tag],
+        )
+    except Exception:
+        logger.exception("Не удалось подготовить страницу тега %s", tag)
+        listing = {"results": [], "total": 0}
+
+    total = listing["total"]
+    pages = max(1, (total + TAG_PAGE_SIZE - 1) // TAG_PAGE_SIZE)
+    if page > pages:
+        return _tag_not_found("Страница не найдена")
+
+    return HTMLResponse(
+        seo.render_tag_page(
+            template,
+            tag=tag,
+            records=listing["results"],
+            total=total,
+            page=page,
+            pages=pages,
+            site_url=SITE_URL,
+            siblings=seo.related_tags(listing["results"], tag),
+        )
+    )
+
+
+@app.get("/tag", response_class=HTMLResponse)
+def tag_index() -> HTMLResponse:
+    template_file = Path(STATIC_DIR) / "tag.html"
+    if not template_file.is_file():
+        raise HTTPException(status_code=500, detail="tag.html не найден.")
+    template = template_file.read_text(encoding="utf-8")
+    return HTMLResponse(seo.render_tag_index(template, service.tag_stats(), SITE_URL))
+
+
+@app.get("/tag/{slug}", response_class=HTMLResponse)
+def tag_page(slug: str) -> HTMLResponse:
+    return _render_tag_page(slug, 1)
+
+
+@app.get("/tag/{slug}/page/{page}", response_class=HTMLResponse)
+def tag_page_number(slug: str, page: int) -> HTMLResponse:
+    return _render_tag_page(slug, page)
 
 
 @app.get("/meme/{image_id}", response_class=HTMLResponse)
@@ -750,4 +892,22 @@ def meme_page(image_id: str) -> HTMLResponse:
             '<p><a href="/">Вернуться к ленте</a></p></body></html>',
             status_code=404,
         )
-    return HTMLResponse(seo.render_meme_page(template, record, SITE_URL))
+    related: list[dict[str, Any]] = []
+    try:
+        tags = record.get("tags") or []
+        if tags:
+            related = [
+                item
+                for item in service.list_images(limit=7, order="new", tags=[tags[0]])["results"]
+                if item["id"] != image_id
+            ][:6]
+        if not related:
+            related = [
+                item
+                for item in service.list_images(limit=7, order="new")["results"]
+                if item["id"] != image_id
+            ][:6]
+    except Exception:
+        logger.exception("Не удалось подобрать похожие мемы для %s", image_id)
+
+    return HTMLResponse(seo.render_meme_page(template, record, SITE_URL, related))

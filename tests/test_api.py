@@ -9,6 +9,7 @@ from app import ai, db
 from app.config import settings
 
 ADMIN_HEADERS = {"X-API-Key": "test-admin"}
+SITE_URL = "https://memearchive.potatom.net"
 
 
 def png_bytes(color: tuple[int, int, int] = (0, 128, 255)) -> bytes:
@@ -34,15 +35,37 @@ def test_seo_endpoints(monkeypatch, tmp_path):
         assert robots.status_code == 200
         assert robots.headers["content-type"].startswith("text/plain")
         assert "Sitemap:" in robots.text
+        assert "Disallow: /admin" in robots.text
+        assert "Disallow: /api/" in robots.text
+        # Параметрические страницы помечаются noindex, но остаются доступными краулеру.
+        assert "Disallow: /?query" not in robots.text
 
         sitemap = client.get("/sitemap.xml")
         assert sitemap.status_code == 200
         assert "memearchive.potatom.net" in sitemap.text
         assert "/sitemap-1.xml" in sitemap.text
+        assert "/sitemap-tags.xml" in sitemap.text
+
+        tags_sitemap = client.get("/sitemap-tags.xml")
+        assert tags_sitemap.status_code == 200
+        assert "<urlset" in tags_sitemap.text
+        assert f"{SITE_URL}/tag" in tags_sitemap.text
 
         index = client.get("/")
         assert index.status_code == 200
         assert "Семантический архив мемов" in index.text
+        assert 'name="robots" content="index, follow' in index.text
+        assert "SearchAction" not in index.text
+
+        filtered = client.get("/", params={"query": "кофе"})
+        assert filtered.status_code == 200
+        assert 'name="robots" content="noindex, follow"' in filtered.text
+        assert filtered.headers["x-robots-tag"] == "noindex, follow"
+
+        tag_index = client.get("/tag")
+        assert tag_index.status_code == 200
+        assert f'rel="canonical" href="{SITE_URL}/tag"' in tag_index.text
+        assert "Теги мемов" in tag_index.text
 
 
 def test_full_flow(monkeypatch, tmp_path):
@@ -109,14 +132,31 @@ def test_full_flow(monkeypatch, tmp_path):
         assert f'rel="canonical" href="https://memearchive.potatom.net/meme/{added["id"]}"' in meme_page.text
         assert "<h1" in meme_page.text
         assert "funny cat" in meme_page.text
+        assert 'property="og:type" content="article"' in meme_page.text
+        assert 'property="og:image"' in meme_page.text
+        # Теги и похожие мемы — внутренние ссылки, а не /?query=.
+        assert 'href="/tag/cat"' in meme_page.text
+        assert "/?query=" not in meme_page.text
+
+        tag_page = client.get("/tag/cat")
+        assert tag_page.status_code == 200
+        assert "Мемы по тегу" in tag_page.text
+        assert f"{SITE_URL}/meme/{added['id']}" in tag_page.text
+        assert client.get("/tag/no-such-tag").status_code == 404
+        assert client.get("/tag/cat/page/2").status_code == 404
 
         sitemap_index = client.get("/sitemap.xml")
         assert sitemap_index.status_code == 200
         assert "/sitemap-1.xml" in sitemap_index.text
+        assert "/sitemap-tags.xml" in sitemap_index.text
         sitemap = client.get("/sitemap-1.xml")
         assert sitemap.status_code == 200
         assert f"https://memearchive.potatom.net/meme/{added['id']}" in sitemap.text
         assert "<image:loc>" in sitemap.text
+        assert "<image:title>" in sitemap.text
+        assert "<image:caption>" in sitemap.text
+        tags_sitemap = client.get("/sitemap-tags.xml")
+        assert f"{SITE_URL}/tag/cat" in tags_sitemap.text
 
         embedding_calls.clear()
         results = client.post("/search", json={"query": "cat", "n_results": 5}).json()
@@ -178,6 +218,10 @@ def test_full_flow(monkeypatch, tmp_path):
         second = second_response.json()
         assert second["duplicate"] is False
         assert second["tags"] == ["dog", "home"]
+
+        related_page = client.get(f"/meme/{added['id']}")
+        assert 'class="related"' in related_page.text
+        assert f"/meme/{second['id']}" in related_page.text
 
         listing = client.get("/images", params={"limit": 10, "offset": 0}).json()
         assert listing["total"] == 2
