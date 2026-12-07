@@ -45,13 +45,14 @@ def _animated(image: Image.Image) -> bool:
     return getattr(image, "n_frames", 1) > 1
 
 
-def _needs_no_preview(source: Path, image: Image.Image, size: int) -> bool:
+def _needs_no_preview(image: Image.Image, size: int) -> bool:
     if size > _MAX_SOURCE_BYTES:
         return True
     if _animated(image):
         # An animated preview would mean re-encoding every frame for two gifs.
         return True
-    return size <= _SMALL_SOURCE_BYTES and image.width <= THUMB_WIDTH
+    # An original that is already cheaper than a preview of it is its own preview.
+    return size <= _SMALL_SOURCE_BYTES
 
 
 def build_thumb(source: Path) -> Path | None:
@@ -75,12 +76,12 @@ def build_thumb(source: Path) -> Path | None:
             size = source.stat().st_size
             with Image.open(source) as image:
                 image.load()
-                if _needs_no_preview(source, image, size):
+                if _needs_no_preview(image, size):
                     _no_preview.add(source)
                     return None
                 image = ImageOps.exif_transpose(image)
-                if image.width > THUMB_WIDTH:
-                    image.thumbnail((THUMB_WIDTH, THUMB_WIDTH), Image.LANCZOS)
+                # thumbnail() never upscales, so tall screenshots are scaled by height.
+                image.thumbnail((THUMB_WIDTH, THUMB_WIDTH), Image.LANCZOS)
                 keep_alpha = image.mode in {"RGBA", "LA", "P"} or "transparency" in image.info
                 image = image.convert("RGBA" if keep_alpha else "RGB")
                 settings.thumbs_dir.mkdir(parents=True, exist_ok=True)

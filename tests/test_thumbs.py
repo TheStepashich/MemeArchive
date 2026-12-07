@@ -58,11 +58,11 @@ def test_preview_route_builds_and_reuses_webp(monkeypatch, tmp_path):
     app = _app(monkeypatch, tmp_path)
     uploads = settings.uploads_dir
     uploads.mkdir(parents=True, exist_ok=True)
-    source = uploads / "big.png"
-    Image.new("RGB", (1400, 1000), color=(10, 120, 200)).save(source, format="PNG")
+    source = uploads / "big.jpg"
+    Image.effect_noise((1400, 1000), 60).convert("RGB").save(source, format="JPEG", quality=90)
 
     with TestClient(app) as client:
-        first = client.get("/thumb/big.png")
+        first = client.get("/thumb/big.jpg")
         assert first.status_code == 200
         assert first.headers["content-type"] == "image/webp"
         assert first.headers["cache-control"].startswith("public, max-age")
@@ -74,21 +74,42 @@ def test_preview_route_builds_and_reuses_webp(monkeypatch, tmp_path):
         assert preview.stat().st_size < source.stat().st_size
 
         # The cached copy is served instead of being rebuilt on every request.
-        cached = client.get("/thumb/big.png")
+        cached = client.get("/thumb/big.jpg")
         assert cached.status_code == 200
         assert cached.content == first.content
 
-        head = client.head("/thumb/big.png")
+        head = client.head("/thumb/big.jpg")
         assert head.status_code == 200
         assert head.content == b""
 
-        # The original is still available at its own address.
-        original = client.get("/image/big.png")
+        # The original is still available at its own address, cheap originals too.
+        original = client.get("/image/big.jpg")
         assert original.status_code == 200
-        assert original.headers["content-type"] == "image/png"
+        assert original.headers["content-type"] == "image/jpeg"
+
+        cheap = uploads / "small.png"
+        Image.new("RGB", (60, 60), color=(5, 5, 5)).save(cheap, format="PNG")
+        cheap_response = client.get("/thumb/small.png")
+        assert cheap_response.status_code == 200
+        assert cheap_response.headers["content-type"] == "image/png"
+        assert not thumbs.thumb_path_for(cheap).is_file()
 
         assert client.get("/thumb/..%2Fsecret").status_code == 404
         assert client.get("/thumb/missing.png").status_code == 404
+
+
+def test_tall_originals_are_scaled_by_height(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "uploads_dir", tmp_path / "uploads")
+    settings.uploads_dir.mkdir(parents=True, exist_ok=True)
+    tall = settings.uploads_dir / "tall.jpg"
+    Image.effect_noise((500, 2500), 60).convert("RGB").save(tall, format="JPEG", quality=80)
+
+    preview = thumbs.build_thumb(tall)
+    assert preview is not None and preview.is_file()
+    with Image.open(preview) as opened:
+        width, height = opened.size
+    assert max(width, height) <= thumbs.THUMB_WIDTH
+    assert abs(width / height - 500 / 2500) < 0.01
 
 
 def test_previews_skip_cheap_and_animated_originals(monkeypatch, tmp_path):
