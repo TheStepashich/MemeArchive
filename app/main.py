@@ -109,6 +109,25 @@ async def lifespan(app: FastAPI):
                 logger.warning("Фоновая задача %s не завершилась за 30 секунд, отменена", task.get_name())
 
 
+class HeadBodyMiddleware:
+    """Drop response bodies for HEAD so crawlers get headers only."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http" or scope["method"] != "HEAD":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_without_body(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.body":
+                message = {**message, "body": b"", "more_body": False}
+            await send(message)
+
+        await self.app(scope, receive, send_without_body)
+
+
 app = FastAPI(title="Meme Archive", version="2.0.0", lifespan=lifespan)
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(
@@ -118,6 +137,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(HeadBodyMiddleware)
 app.mount(
     "/static",
     StaticFiles(directory=STATIC_DIR),
@@ -601,7 +621,7 @@ def admin_delete_meme(image_id: str) -> dict[str, bool]:
     return {"deleted": True}
 
 
-@app.get("/", response_class=HTMLResponse)
+@app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
 def index(request: Request) -> HTMLResponse:
     index_file = Path(STATIC_DIR) / "index.html"
     if not index_file.is_file():
@@ -625,7 +645,12 @@ def index(request: Request) -> HTMLResponse:
     return HTMLResponse(html, headers=headers)
 
 
-@app.get("/admin", response_class=FileResponse, include_in_schema=False)
+@app.api_route(
+    "/admin",
+    methods=["GET", "HEAD"],
+    response_class=FileResponse,
+    include_in_schema=False,
+)
 def admin_page() -> FileResponse:
     page = Path(STATIC_DIR) / "admin.html"
     if not page.is_file():
@@ -633,11 +658,24 @@ def admin_page() -> FileResponse:
     return FileResponse(page, media_type="text/html")
 
 
-@app.get("/robots.txt")
+@app.api_route("/robots.txt", methods=["GET", "HEAD"])
 def robots_txt() -> FileResponse:
     return FileResponse(
         Path(STATIC_DIR) / "robots.txt",
         media_type="text/plain",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+@app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
+def favicon() -> FileResponse:
+    icon = Path(STATIC_DIR) / "plogo_nbg_64.png"
+    if not icon.is_file():
+        raise NotFoundError("Иконка не найдена.")
+    return FileResponse(
+        icon,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
     )
 
 
@@ -645,6 +683,7 @@ def _render_sitemap_urlset(
     entries: list[service.SitemapEntry],
     *,
     include_home: bool,
+    home_lastmod: str | None = None,
 ) -> str:
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -652,10 +691,12 @@ def _render_sitemap_urlset(
         '        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">',
     ]
     if include_home:
+        lines.append("  <url>")
+        lines.append(f"    <loc>{SITE_URL}/</loc>")
+        if home_lastmod:
+            lines.append(f"    <lastmod>{xml_escape(home_lastmod)}</lastmod>")
         lines.extend(
             [
-                "  <url>",
-                f"    <loc>{SITE_URL}/</loc>",
                 "    <changefreq>daily</changefreq>",
                 "    <priority>1.0</priority>",
                 "  </url>",
@@ -715,19 +756,18 @@ def _render_tags_sitemap(tags: list[tuple[str, int]], lastmod: str) -> str:
 
 def _build_sitemaps() -> tuple[str, list[str], str]:
     entries = service.sitemap_entries()
+    lastmod = max(
+        (created_at.split("T")[0] for _, created_at, *_ in entries if created_at),
+        default=datetime.now(UTC).strftime("%Y-%m-%d"),
+    )
     chunks = [
         entries[start:start + SITEMAP_PAGE_SIZE]
         for start in range(0, len(entries), SITEMAP_PAGE_SIZE)
     ] or [[]]
     pages = [
-        _render_sitemap_urlset(chunk, include_home=index == 0)
+        _render_sitemap_urlset(chunk, include_home=index == 0, home_lastmod=lastmod)
         for index, chunk in enumerate(chunks)
     ]
-
-    lastmod = max(
-        (created_at.split("T")[0] for _, created_at, *_ in entries if created_at),
-        default=datetime.now(UTC).strftime("%Y-%m-%d"),
-    )
     tags_sitemap = _render_tags_sitemap(service.tag_stats(), lastmod)
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -770,7 +810,7 @@ def _get_sitemaps() -> tuple[str, list[str], str]:
         return index, pages, tags
 
 
-@app.get("/sitemap.xml")
+@app.api_route("/sitemap.xml", methods=["GET", "HEAD"])
 def sitemap_index() -> Response:
     index, _, _ = _get_sitemaps()
     return Response(
@@ -780,7 +820,7 @@ def sitemap_index() -> Response:
     )
 
 
-@app.get("/sitemap-tags.xml")
+@app.api_route("/sitemap-tags.xml", methods=["GET", "HEAD"])
 def sitemap_tags() -> Response:
     _, _, tags = _get_sitemaps()
     return Response(
@@ -790,7 +830,7 @@ def sitemap_tags() -> Response:
     )
 
 
-@app.get("/sitemap-{page}.xml")
+@app.api_route("/sitemap-{page}.xml", methods=["GET", "HEAD"])
 def sitemap_page(page: int) -> Response:
     _, pages, _ = _get_sitemaps()
     if page < 1 or page > len(pages):
@@ -856,7 +896,7 @@ def _render_tag_page(slug: str, page: int) -> HTMLResponse:
     )
 
 
-@app.get("/tag", response_class=HTMLResponse)
+@app.api_route("/tag", methods=["GET", "HEAD"], response_class=HTMLResponse)
 def tag_index() -> HTMLResponse:
     template_file = Path(STATIC_DIR) / "tag.html"
     if not template_file.is_file():
@@ -865,17 +905,21 @@ def tag_index() -> HTMLResponse:
     return HTMLResponse(seo.render_tag_index(template, service.tag_stats(), SITE_URL))
 
 
-@app.get("/tag/{slug}", response_class=HTMLResponse)
+@app.api_route("/tag/{slug}", methods=["GET", "HEAD"], response_class=HTMLResponse)
 def tag_page(slug: str) -> HTMLResponse:
     return _render_tag_page(slug, 1)
 
 
-@app.get("/tag/{slug}/page/{page}", response_class=HTMLResponse)
+@app.api_route(
+    "/tag/{slug}/page/{page}",
+    methods=["GET", "HEAD"],
+    response_class=HTMLResponse,
+)
 def tag_page_number(slug: str, page: int) -> HTMLResponse:
     return _render_tag_page(slug, page)
 
 
-@app.get("/meme/{image_id}", response_class=HTMLResponse)
+@app.api_route("/meme/{image_id}", methods=["GET", "HEAD"], response_class=HTMLResponse)
 def meme_page(image_id: str) -> HTMLResponse:
     page = Path(STATIC_DIR) / "meme.html"
     if not page.is_file():

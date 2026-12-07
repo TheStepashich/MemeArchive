@@ -67,6 +67,12 @@ def test_seo_endpoints(monkeypatch, tmp_path):
         assert f'rel="canonical" href="{SITE_URL}/tag"' in tag_index.text
         assert "Теги мемов" in tag_index.text
 
+        # Googlebot проверяет страницы и HEAD-запросами: раньше они отдавали 405.
+        for path in ("/", "/robots.txt", "/sitemap.xml", "/sitemap-1.xml", "/tag"):
+            head = client.head(path)
+            assert head.status_code == 200, path
+            assert head.content == b"", path
+
 
 def test_full_flow(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "uploads_dir", tmp_path / "uploads")
@@ -137,6 +143,10 @@ def test_full_flow(monkeypatch, tmp_path):
         # Теги и похожие мемы — внутренние ссылки, а не /?query=.
         assert 'href="/tag/cat"' in meme_page.text
         assert "/?query=" not in meme_page.text
+
+        meme_head = client.head(f"/meme/{added['id']}")
+        assert meme_head.status_code == 200
+        assert meme_head.content == b""
 
         tag_page = client.get("/tag/cat")
         assert tag_page.status_code == 200
