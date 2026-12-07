@@ -106,12 +106,13 @@ def _layout_head(
     og_type: str = "website",
     image: str | None = None,
     image_alt: str | None = None,
+    robots: str = ROBOTS_INDEX,
 ) -> str:
     full_title = f"{title} — {SITE_NAME}"
     lines = [
         f"    <title>{_escape(full_title)}</title>",
         f'    <meta name="description" content="{_escape(description)}">',
-        f'    <meta name="robots" content="{ROBOTS_INDEX}">',
+        f'    <meta name="robots" content="{robots}">',
         f'    <link rel="canonical" href="{_escape(page_url)}">',
         f'    <meta property="og:type" content="{_escape(og_type)}">',
         f'    <meta property="og:site_name" content="{_escape(SITE_NAME)}">',
@@ -499,8 +500,13 @@ def render_tag_page(
     pages: int,
     site_url: str,
     siblings: list[str] | None = None,
+    indexable: bool = True,
 ) -> str:
-    """A real, indexable page for a tag instead of ``/?query=...``."""
+    """A real page for a tag instead of ``/?query=...``.
+
+    Tags with one or two memes are almost duplicates of those meme pages, so
+    they stay crawlable (``follow``) but are kept out of the index.
+    """
     page_url = f"{site_url}{tag_page_url(tag, page)}"
     suffix = "" if page == 1 else f", страница {page}"
     title = f"Мемы по тегу «{tag}»{suffix}"
@@ -526,6 +532,7 @@ def render_tag_page(
         ],
         prev_url=prev_url,
         next_url=next_url,
+        robots=ROBOTS_INDEX if indexable else ROBOTS_NOINDEX,
     )
 
     siblings_block = ""

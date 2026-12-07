@@ -74,6 +74,14 @@ def test_seo_endpoints(monkeypatch, tmp_path):
             assert head.content == b"", path
 
 
+def test_tag_sitemap_skips_thin_tags():
+    from app.main import _render_tags_sitemap
+
+    xml = _render_tags_sitemap([("big", 3), ("small", 2)], "2026-12-07")
+    assert f"{SITE_URL}/tag/big" in xml
+    assert f"{SITE_URL}/tag/small" not in xml
+
+
 def test_full_flow(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "uploads_dir", tmp_path / "uploads")
     monkeypatch.setattr(settings, "chroma_dir", tmp_path / "chroma")
@@ -152,6 +160,9 @@ def test_full_flow(monkeypatch, tmp_path):
         assert tag_page.status_code == 200
         assert "Мемы по тегу" in tag_page.text
         assert f"{SITE_URL}/meme/{added['id']}" in tag_page.text
+        # У тега с одним мемом страница почти дублирует сам мем: noindex, но follow.
+        assert 'name="robots" content="noindex, follow"' in tag_page.text
+        assert tag_page.headers["x-robots-tag"] == "noindex, follow"
         assert client.get("/tag/no-such-tag").status_code == 404
         assert client.get("/tag/cat/page/2").status_code == 404
 
@@ -166,7 +177,9 @@ def test_full_flow(monkeypatch, tmp_path):
         assert "<image:title>" in sitemap.text
         assert "<image:caption>" in sitemap.text
         tags_sitemap = client.get("/sitemap-tags.xml")
-        assert f"{SITE_URL}/tag/cat" in tags_sitemap.text
+        # Тонкие теги (1–2 мема) в sitemap не попадают, сам каталог — попадает.
+        assert f"{SITE_URL}/tag/cat" not in tags_sitemap.text
+        assert f"{SITE_URL}/tag<" in tags_sitemap.text
 
         embedding_calls.clear()
         results = client.post("/search", json={"query": "cat", "n_results": 5}).json()

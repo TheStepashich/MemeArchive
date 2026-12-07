@@ -67,6 +67,9 @@ mimetypes.add_type("image/avif", ".avif")
 SITE_URL = "https://memearchive.potatom.net"
 SITEMAP_PAGE_SIZE = 100
 TAG_PAGE_SIZE = 24
+# Теги с одним-двумя мемами почти дублируют сами мемы: оставляем их для
+# навигации, но не пускаем в индекс и в sitemap.
+TAG_INDEX_MIN = 3
 SITEMAP_CACHE_TTL = 300
 _sitemap_cache: tuple[float, str, list[str], str] | None = None
 _sitemap_lock = Lock()
@@ -739,7 +742,9 @@ def _render_tags_sitemap(tags: list[tuple[str, int]], lastmod: str) -> str:
         "    <priority>0.8</priority>",
         "  </url>",
     ]
-    for tag, _ in tags:
+    for tag, count in tags:
+        if count < TAG_INDEX_MIN:
+            continue
         lines.extend(
             [
                 "  <url>",
@@ -882,6 +887,7 @@ def _render_tag_page(slug: str, page: int) -> HTMLResponse:
     if page > pages:
         return _tag_not_found("Страница не найдена")
 
+    indexable = total >= TAG_INDEX_MIN
     return HTMLResponse(
         seo.render_tag_page(
             template,
@@ -892,7 +898,9 @@ def _render_tag_page(slug: str, page: int) -> HTMLResponse:
             pages=pages,
             site_url=SITE_URL,
             siblings=seo.related_tags(listing["results"], tag),
-        )
+            indexable=indexable,
+        ),
+        headers=None if indexable else {"X-Robots-Tag": seo.ROBOTS_NOINDEX},
     )
 
 
