@@ -18,10 +18,12 @@ os.environ.setdefault("MAX_PENDING_ITEMS", "100")
 
 @pytest.fixture(autouse=True)
 def reset_sitemap_cache():
-    from app import main, service
+    from app import main, service, thumbs
 
     main._sitemap_cache = None
     service._reset_tag_index()
+    thumbs._no_preview.clear()
     yield
     main._sitemap_cache = None
     service._reset_tag_index()
+    thumbs._no_preview.clear()

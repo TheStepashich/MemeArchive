@@ -62,6 +62,18 @@ def image_url(record: dict[str, Any], site_url: str) -> str:
     return f"{site_url}/image/{quote(str(stored_name))}"
 
 
+def preview_url(record: dict[str, Any]) -> str:
+    """Relative URL of the small copy used by cards, feeds and related blocks.
+
+    Absolute full-size URLs stay on the meme image, ``og:image`` and the sitemap,
+    so image search keeps seeing the originals instead of previews.
+    """
+    stored_name = str(record.get("stored_name") or "")
+    if not stored_name:
+        return ""
+    return f"/thumb/{quote(stored_name)}"
+
+
 def meme_url(record: dict[str, Any], site_url: str) -> str:
     return f"{site_url}/meme/{quote(str(record.get('id') or ''))}"
 
@@ -271,7 +283,7 @@ def _related_block(records: list[dict[str, Any]], site_url: str) -> str:
         return ""
     cards = "".join(
         f'<a class="related-card" href="{_escape(meme_url(record, site_url))}">'
-        f'<img src="{_escape(image_url(record, site_url))}"'
+        f'<img src="{_escape(preview_url(record) or image_url(record, site_url))}"'
         f' alt="{_escape(meme_title(record))}" loading="lazy">'
         f'<span class="related-title">{_escape(meme_title(record))}</span>'
         "</a>"
@@ -359,7 +371,7 @@ def render_meme_page(
 
 def _card(record: dict[str, Any], site_url: str) -> str:
     url = meme_url(record, site_url)
-    image = image_url(record, site_url)
+    image = preview_url(record) or image_url(record, site_url)
     title = meme_title(record)
     description = _truncate(record.get("description") or "", MAX_CARD_DESCRIPTION)
     size_attrs = ""

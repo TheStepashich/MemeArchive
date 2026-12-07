@@ -522,7 +522,7 @@ const el = {
 
         const img = document.createElement('img');
         img.className = 'meme-image';
-        img.src = '/image/' + encodeURIComponent(item.stored_name || '');
+        img.src = '/thumb/' + encodeURIComponent(item.stored_name || '');
         img.alt = (item.description || 'Мем').slice(0, 120);
         img.loading = 'lazy';
         if (item.width && item.height) {

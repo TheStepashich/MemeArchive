@@ -32,7 +32,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from app import ai, captcha, db, moderation, pending, seo, service, stats
+from app import ai, captcha, db, moderation, pending, seo, service, stats, thumbs
 from app.config import STATIC_DIR, settings
 from app.errors import AppError, CaptchaError, NotFoundError, UpstreamAIError
 from app.images import safe_upload_path
@@ -477,18 +477,30 @@ def get_tags(
     return service.list_tags(limit=limit)
 
 
-@app.api_route("/image/{filename}", methods=["GET", "HEAD"])
-def get_image_file(filename: str) -> FileResponse:
-    path = safe_upload_path(filename)
-    if not path.is_file():
-        raise NotFoundError("Изображение не найдено.")
-
+def _image_response(path: Path) -> FileResponse:
     media_type, _ = mimetypes.guess_type(path.name)
     return FileResponse(
         path,
         media_type=media_type or "application/octet-stream",
         headers={"Cache-Control": "public, max-age=31536000, immutable"},
     )
+
+
+@app.api_route("/image/{filename}", methods=["GET", "HEAD"])
+def get_image_file(filename: str) -> FileResponse:
+    path = safe_upload_path(filename)
+    if not path.is_file():
+        raise NotFoundError("Изображение не найдено.")
+    return _image_response(path)
+
+
+@app.api_route("/thumb/{filename}", methods=["GET", "HEAD"])
+def get_thumb_file(filename: str) -> FileResponse:
+    """Preview for cards and related blocks: resized instead of full size."""
+    path = safe_upload_path(filename)
+    if not path.is_file():
+        raise NotFoundError("Изображение не найдено.")
+    return _image_response(thumbs.build_thumb(path) or path)
 
 
 @app.get("/health", response_model=HealthResponse)

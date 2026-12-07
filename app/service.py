@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from app import ai, db
+from app import ai, db, thumbs
 from app.config import settings
 from app.errors import NotFoundError
 from app.images import (
@@ -211,6 +211,7 @@ def delete_image(image_id: str) -> None:
     _, metadata = existing
     path = image_path_from_metadata(metadata)
     path.unlink(missing_ok=True)
+    thumbs.drop_thumb(path)
     db.db_delete([image_id])
     _reset_tag_index()
     logger.info("Deleted image %s (%s)", image_id, path)

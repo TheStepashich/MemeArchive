@@ -108,6 +108,10 @@ class Settings(BaseSettings):
         return self.uploads_dir / "pending"
 
     @property
+    def thumbs_dir(self) -> Path:
+        return self.uploads_dir / "thumbs"
+
+    @property
     def cors_origins_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
@@ -118,6 +122,7 @@ class Settings(BaseSettings):
     def ensure_dirs(self) -> None:
         self.uploads_dir.mkdir(parents=True, exist_ok=True)
         self.pending_dir.mkdir(parents=True, exist_ok=True)
+        self.thumbs_dir.mkdir(parents=True, exist_ok=True)
         self.chroma_dir.mkdir(parents=True, exist_ok=True)
         self.stats_file.parent.mkdir(parents=True, exist_ok=True)
         self.embed_cache_file.parent.mkdir(parents=True, exist_ok=True)
