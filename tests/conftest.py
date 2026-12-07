@@ -21,9 +21,11 @@ def reset_sitemap_cache():
     from app import main, service, thumbs
 
     main._sitemap_cache = None
+    main._feed_cache = None
     service._reset_tag_index()
     thumbs._no_preview.clear()
     yield
     main._sitemap_cache = None
+    main._feed_cache = None
     service._reset_tag_index()
     thumbs._no_preview.clear()

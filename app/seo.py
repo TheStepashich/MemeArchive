@@ -12,8 +12,11 @@ from __future__ import annotations
 import html
 import json
 import re
+from datetime import UTC, datetime
+from email.utils import format_datetime
 from typing import Any
 from urllib.parse import quote
+from xml.sax.saxutils import escape as _xml_escape
 
 SITE_NAME = "Meme Archive"
 MAX_TITLE = 70
@@ -119,6 +122,7 @@ def _layout_head(
     image: str | None = None,
     image_alt: str | None = None,
     robots: str = ROBOTS_INDEX,
+    feed_url: str | None = None,
 ) -> str:
     full_title = f"{title} — {SITE_NAME}"
     lines = [
@@ -126,14 +130,19 @@ def _layout_head(
         f'    <meta name="description" content="{_escape(description)}">',
         f'    <meta name="robots" content="{robots}">',
         f'    <link rel="canonical" href="{_escape(page_url)}">',
-        f'    <meta property="og:type" content="{_escape(og_type)}">',
-        f'    <meta property="og:site_name" content="{_escape(SITE_NAME)}">',
-        f'    <meta property="og:title" content="{_escape(full_title)}">',
-        f'    <meta property="og:description" content="{_escape(description)}">',
-        f'    <meta property="og:url" content="{_escape(page_url)}">',
     ]
+    if feed_url:
+        lines.append(
+            f'    <link rel="alternate" type="application/rss+xml" '
+            f'title="{_escape(SITE_NAME)}" href="{_escape(feed_url)}">'
+        )
     lines.extend(
         [
+            f'    <meta property="og:type" content="{_escape(og_type)}">',
+            f'    <meta property="og:site_name" content="{_escape(SITE_NAME)}">',
+            f'    <meta property="og:title" content="{_escape(full_title)}">',
+            f'    <meta property="og:description" content="{_escape(description)}">',
+            f'    <meta property="og:url" content="{_escape(page_url)}">',
             '    <meta property="og:locale" content="ru_RU">',
             '    <meta name="twitter:card" content="summary_large_image">',
             f'    <meta name="twitter:title" content="{_escape(full_title)}">',
@@ -228,6 +237,7 @@ def _head_tags(record: dict[str, Any], site_url: str) -> str:
         og_type="article",
         image=image,
         image_alt=description,
+        feed_url=f"{site_url}/feed.xml",
     )
 
 
@@ -449,6 +459,7 @@ def render_tag_index(
         json_ld=[
             _collection_schema("Теги мемов", description, page_url, len(tags), site_url)
         ],
+        feed_url=f"{site_url}/feed.xml",
     )
 
     if tags:
@@ -545,6 +556,7 @@ def render_tag_page(
         prev_url=prev_url,
         next_url=next_url,
         robots=ROBOTS_INDEX if indexable else ROBOTS_NOINDEX,
+        feed_url=f"{site_url}/feed.xml",
     )
 
     siblings_block = ""
@@ -582,3 +594,80 @@ def render_tag_page(
     return template.replace("<!--SSR_HEAD-->", head, 1).replace(
         "<!--SSR_CONTENT-->", content, 1
     )
+
+
+# --- RSS feed ---------------------------------------------------------------
+
+FEED_DESCRIPTION = (
+    "Семантический архив мемов: описания, теги и поиск по смыслу. "
+    "Лента новых мемов Meme Archive."
+)
+
+
+def _rfc822(value: Any) -> str | None:
+    """ISO-8601 timestamp -> RFC 822 for the RSS ``pubDate``; None if unusable."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return format_datetime(parsed)
+
+
+def _xml_text(value: Any) -> str:
+    return _xml_escape("" if value is None else str(value))
+
+
+def _xml_attr(value: Any) -> str:
+    return _xml_escape("" if value is None else str(value), {'"': "&quot;"})
+
+
+def render_rss(
+    records: list[dict[str, Any]], site_url: str, *, feed_url: str | None = None
+) -> str:
+    """RSS 2.0 channel with the newest memes, most recent first.
+
+    Gives Google and feed readers a fast discovery channel for freshly added
+    memes: every new upload bumps ``lastBuildDate`` and prepends an item, which
+    is the freshness signal that keeps a small site moving in the crawl queue.
+    """
+    self_url = feed_url or f"{site_url}/feed.xml"
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">',
+        "  <channel>",
+        f"    <title>{_xml_text(SITE_NAME)}</title>",
+        f"    <link>{_xml_text(site_url + '/')}</link>",
+        f"    <description>{_xml_text(FEED_DESCRIPTION)}</description>",
+        "    <language>ru</language>",
+        f"    <lastBuildDate>{format_datetime(datetime.now(UTC))}</lastBuildDate>",
+        f'    <atom:link rel="self" type="application/rss+xml" href="{_xml_attr(self_url)}"/>',
+    ]
+    for record in records:
+        url = meme_url(record, site_url)
+        image = image_url(record, site_url)
+        mime = record.get("mime_type") or "image/jpeg"
+        size = record.get("size")
+        length = f' length="{int(size)}"' if isinstance(size, int) and size > 0 else ""
+        published = _rfc822(record.get("created_at"))
+        lines.append("    <item>")
+        lines.append(f"      <title>{_xml_text(meme_title(record))}</title>")
+        lines.append(f"      <link>{_xml_text(url)}</link>")
+        lines.append(
+            f"      <description>{_xml_text(meme_meta_description(record))}</description>"
+        )
+        if published:
+            lines.append(f"      <pubDate>{published}</pubDate>")
+        lines.append(f'      <guid isPermaLink="true">{_xml_text(url)}</guid>')
+        for tag in record.get("tags") or []:
+            lines.append(f"      <category>{_xml_text(tag)}</category>")
+        lines.append(
+            f'      <enclosure url="{_xml_attr(image)}" type="{_xml_text(mime)}"{length}/>'
+        )
+        lines.append("    </item>")
+    lines.append("  </channel>")
+    lines.append("</rss>")
+    return "\n".join(lines) + "\n"

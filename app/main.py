@@ -74,6 +74,13 @@ SITEMAP_CACHE_TTL = 300
 _sitemap_cache: tuple[float, str, list[str], str] | None = None
 _sitemap_lock = Lock()
 
+# RSS-фид: те же 5 минут кэша, что и у sitemap — Googlebot читает его часто,
+# а пересобирать 50 записей на каждый запрос незачем.
+FEED_LIMIT = 50
+FEED_CACHE_TTL = 300
+_feed_cache: tuple[float, str] | None = None
+_feed_lock = Lock()
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -855,6 +862,40 @@ def sitemap_page(page: int) -> Response:
     return Response(
         pages[page - 1],
         media_type="application/xml",
+        headers={"Cache-Control": "public, max-age=300"},
+    )
+
+
+def _build_feed() -> str:
+    try:
+        records = service.list_images(limit=FEED_LIMIT, order="new")["results"]
+    except Exception:
+        logger.exception("Не удалось собрать RSS-фид")
+        records = []
+    return seo.render_rss(records, SITE_URL)
+
+
+def _get_feed() -> str:
+    global _feed_cache
+    now = time.monotonic()
+    cached = _feed_cache
+    if cached is not None and now - cached[0] < FEED_CACHE_TTL:
+        return cached[1]
+
+    with _feed_lock:
+        cached = _feed_cache
+        if cached is not None and time.monotonic() - cached[0] < FEED_CACHE_TTL:
+            return cached[1]
+        xml = _build_feed()
+        _feed_cache = (time.monotonic(), xml)
+        return xml
+
+
+@app.api_route("/feed.xml", methods=["GET", "HEAD"])
+def feed() -> Response:
+    return Response(
+        _get_feed(),
+        media_type="application/rss+xml; charset=utf-8",
         headers={"Cache-Control": "public, max-age=300"},
     )
 
