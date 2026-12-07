@@ -5,7 +5,7 @@ from urllib.parse import urlparse
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import ai, db
+from app import ai, db, service
 from app.config import settings
 
 ADMIN_HEADERS = {"X-API-Key": "test-admin"}
@@ -80,6 +80,46 @@ def test_tag_sitemap_skips_thin_tags():
     xml = _render_tags_sitemap([("big", 3), ("small", 2)], "2026-12-07")
     assert f"{SITE_URL}/tag/big" in xml
     assert f"{SITE_URL}/tag/small" not in xml
+
+
+def test_tag_filter_matches_any_case(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "uploads_dir", tmp_path / "uploads")
+    monkeypatch.setattr(settings, "chroma_dir", tmp_path / "chroma")
+    monkeypatch.setattr(settings, "meme_in_dir", tmp_path / "memes")
+    monkeypatch.setattr(settings, "scan_interval", 0)
+
+    descriptions = iter(["первый мем", "второй мем"])
+    monkeypatch.setattr(ai, "get_img_description", lambda path: next(descriptions))
+    monkeypatch.setattr(
+        ai,
+        "get_embedding",
+        lambda text, task_type, bypass_delay=False: [1.0, 0.0, 0.0],
+    )
+    db.get_collection.cache_clear()
+    service._reset_tag_index()
+
+    from app.main import app
+
+    with TestClient(app) as client:
+        first = client.post(
+            "/add",
+            files={"file": ("a.png", png_bytes((1, 2, 3)), "image/png")},
+            data={"tags": "Minecraft"},
+        ).json()
+        second = client.post(
+            "/add",
+            files={"file": ("b.png", png_bytes((4, 5, 6)), "image/png")},
+            data={"tags": "minecraft"},
+        ).json()
+
+        listing = client.get("/images", params={"tags": "Minecraft"}).json()
+        assert listing["total"] == 2
+        assert {first["id"], second["id"]} == {item["id"] for item in listing["results"]}
+
+        page = client.get("/tag/minecraft")
+        assert page.status_code == 200
+        assert first["id"] in page.text
+        assert second["id"] in page.text
 
 
 def test_full_flow(monkeypatch, tmp_path):

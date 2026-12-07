@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import random
+import time
 import uuid
 from collections.abc import Iterable
 from datetime import UTC, datetime
@@ -126,6 +127,7 @@ def add_image(
             changed = True
         if changed:
             db.db_update_metadata(info.content_hash, metadata)
+            _reset_tag_index()
 
         return _build_record(info.content_hash, description, metadata, duplicate=True)
 
@@ -150,6 +152,7 @@ def add_image(
             documents=[description],
             metadatas=[metadata],
         )
+        _reset_tag_index()
     except Exception:
         path.unlink(missing_ok=True)
         raise
@@ -209,6 +212,7 @@ def delete_image(image_id: str) -> None:
     path = image_path_from_metadata(metadata)
     path.unlink(missing_ok=True)
     db.db_delete([image_id])
+    _reset_tag_index()
     logger.info("Deleted image %s (%s)", image_id, path)
 
 
@@ -254,6 +258,42 @@ def sitemap_entries() -> list[SitemapEntry]:
     return entries
 
 
+_TAG_INDEX_TTL = 60.0
+_tag_index_cache: tuple[float, dict[str, tuple[str, int, list[str]]]] | None = None
+
+
+def _reset_tag_index() -> None:
+    global _tag_index_cache
+    _tag_index_cache = None
+
+
+def _tag_index() -> dict[str, tuple[str, int, list[str]]]:
+    """casefolded tag -> (display name, meme count, stored spelling variants).
+
+    Chroma matches list metadata case-sensitively, while people tag the same
+    thing as ``Minecraft`` and ``minecraft``. The index remembers every
+    spelling so tag filters do not silently lose half of the memes.
+    """
+    global _tag_index_cache
+    now = time.monotonic()
+    cached = _tag_index_cache
+    if cached is not None and now - cached[0] < _TAG_INDEX_TTL:
+        return cached[1]
+
+    index: dict[str, tuple[str, int, list[str]]] = {}
+    for metadata in db.db_get_all()["metadatas"]:
+        if (metadata or {}).get("pending", False):
+            continue
+        for tag in metadata_tags(metadata):
+            key = str(tag).casefold()
+            name, count, variants = index.get(key, (str(tag), 0, []))
+            if tag not in variants:
+                variants.append(tag)
+            index[key] = (name, count + 1, variants)
+    _tag_index_cache = (now, index)
+    return index
+
+
 def _build_where(
     tags: list[str],
     favorite: bool | None,
@@ -264,8 +304,17 @@ def _build_where(
         clauses.append({"pending": pending})
     if favorite is not None:
         clauses.append({"favorite": favorite})
+    index = _tag_index() if tags else {}
     for tag in tags:
-        clauses.append({"tags": {"$contains": tag}})
+        key = str(tag).casefold()
+        entry = index.get(key)
+        variants = entry[2] if entry else [tag]
+        if len(variants) == 1:
+            clauses.append({"tags": {"$contains": variants[0]}})
+        else:
+            clauses.append(
+                {"$or": [{"tags": {"$contains": variant}} for variant in variants]}
+            )
 
     if not clauses:
         return None
@@ -478,16 +527,10 @@ def get_similar_images(image_id: str, n_results: int = 5) -> dict[str, Any]:
 
 def tag_stats() -> list[tuple[str, int]]:
     """All public tags with the number of memes in each, casefold-deduplicated."""
-    data = db.db_get_all()
-    tags: dict[str, tuple[str, int]] = {}
-    for metadata in data["metadatas"]:
-        if (metadata or {}).get("pending", False):
-            continue
-        for tag in metadata_tags(metadata):
-            key = tag.casefold()
-            name, count = tags.get(key, (tag, 0))
-            tags[key] = (name, count + 1)
-    return sorted(tags.values(), key=lambda item: item[0].casefold())
+    return sorted(
+        ((name, count) for name, count, _ in _tag_index().values()),
+        key=lambda item: item[0].casefold(),
+    )
 
 
 def list_tags(limit: int | None = None) -> list[str]:
